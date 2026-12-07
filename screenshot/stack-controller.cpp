@@ -461,9 +461,13 @@ void StackController::paste() {
     // Ctrl+Alt+V, KGlobalAccel consumed it instead of delivering it to the app. Retry only that intercepted key,
     // never an ordinary no-read timeout (a slow app could still consume it). Keep the same offer and deadline.
     // A real second press has Alt physically down; one seen while Alt reads released is our intercepted key.
-    if (operation == Operation::Pasting && keyRunning && !readSeen && physicalModifiers(true) == ModifierState::Released) {
-        qInfo() << QDateTime::currentMSecsSinceEpoch() << "stack-paste-key-intercepted";
+    // The app never got that key, so a read already seen came from someone else (an app reading a new offer
+    // eagerly) and must not count as the paste.
+    if (operation == Operation::Pasting && keyRunning && physicalModifiers(true) == ModifierState::Released) {
+        qInfo() << QDateTime::currentMSecsSinceEpoch() << "stack-paste-key-intercepted" << (readSeen ? "early-read" : "");
         pasteIntercepted = true;
+        readSeen = false;
+        grace.stop();
         return;
     }
     qInfo() << QDateTime::currentMSecsSinceEpoch() << "stack-paste-pressed";
