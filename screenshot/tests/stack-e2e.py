@@ -293,6 +293,8 @@ with contextlib.ExitStack() as cleanup:
             current_daemon_log = OUT / (name + '.log')
             environment['LD_PRELOAD'] = str(BUILD / 'libstack-modifiers.so')
             environment['QRO_STACK_SAVE_GATE'] = str(OUT / 'save-gate')
+            environment['QRO_STACK_HELD_GATE'] = str(OUT / 'held-gate')
+            environment['QRO_STACK_INPUT_FIFO'] = str(runtime / 'held-input')
         process = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, env=environment)
         cleanup.callback(stop, process)
         print(name, 'PID', process.pid, flush=True)
@@ -320,6 +322,96 @@ with contextlib.ExitStack() as cleanup:
     wait(lambda: stack('Focus') == 'qro-stack-probe', 'editor focus')
     # Existing isolated data from an interrupted run belongs to this harness.
     shortcut('x'); wait(lambda: stack('Count') == '0', 'initial clear')
+    def shortcut_regressions():
+        copy('shortcut regression', 1)
+        probe('ResetEvents')
+        offset = len(daemon_text())
+        # EVIOCGKEY is masked to Released by libstack-modifiers; this independent keyboard leaves Alt in KWin.
+        # The old fallback sends only Ctrl+V, which KGlobalAccel consumes as a second Ctrl+Alt+V.
+        delayed = subprocess.Popen([str(BUILD / 'stack-input'), '--stdin'], stdin=subprocess.PIPE, text=True)
+        cleanup.callback(stop, delayed)
+        def delayed_keys(batch):
+            delayed.stdin.write(batch + '\n'); delayed.stdin.flush()
+        try:
+            delayed_keys('29:1 56:1 47:1 47:0')
+            wait(lambda: 'stack-paste-key-intercepted' in daemon_text()[offset:] or
+                 daemon_text()[offset:].count('stack-paste-pressed') > 1, 'synthetic Ctrl+V intercepted by KGlobalAccel')
+            # Release reaches KWin after the first synthetic key, as with a lagging keyd keyboard.
+            delayed_keys('56:0 29:0')
+            wait(lambda: pasted(1), 'paste with compositor Alt still held')
+            events = json.loads(probe('Events'))
+            assert len(events) == 1 and base64.b64decode(events[0]['text/plain']) == b'shortcut regression', events
+            assert daemon_text()[offset:].count('stack-paste-pressed') == 1, daemon_text()[offset:]
+        finally:
+            delayed_keys('56:0 29:0')
+            delayed.stdin.close(); delayed.wait(timeout=5)
+        passed('second keyboard: delayed modifier release; intercepted Ctrl+V retried, one paste')
+        paste_text(1)
+        assert len(json.loads(probe('Events'))) == 1
+        passed('modifiers released before paste: one paste without retry')
+        probe('ResetEvents'); probe('PasteDelay', 350)
+        offset = len(daemon_text())
+        shortcut('v')
+        wait(lambda: 'stack-key paste' in daemon_text()[offset:], 'in-flight paste')
+        shortcut('v')
+        wait(lambda: pasted(1) and len(json.loads(probe('Events'))) == 1, 'busy repeated shortcut finishes once')
+        probe('PasteDelay', 0)
+        passed('second shortcut during a pending clipboard read cannot abort or duplicate paste')
+        # A modifier that never clears must not extend the deadline on every intercepted retry.
+        probe('ResetEvents')
+        offset = len(daemon_text())
+        def stopped_count():
+            # A deadline that expires during the final ydotool process kills it and uses the existing key-failed OSD.
+            return osd_count('Paste stopped: no read') + osd_count('Paste key failed')
+        failures = stopped_count()
+        delayed = subprocess.Popen([str(BUILD / 'stack-input'), '--stdin'], stdin=subprocess.PIPE, text=True)
+        cleanup.callback(stop, delayed)
+        started = time.monotonic()
+        try:
+            delayed_keys('29:1 56:1 47:1 47:0')
+            wait(lambda: stopped_count() > failures and stack('State') == '0:1',
+                 'intercepted retries stop at the original deadline', timeout=3)
+            assert time.monotonic() - started < 2, daemon_text()[offset:]
+            assert 'stack-paste-key-intercepted' in daemon_text()[offset:]
+            assert json.loads(probe('Events')) == []
+        finally:
+            delayed_keys('56:0 29:0')
+            delayed.stdin.close(); delayed.wait(timeout=5)
+        passed('persistent compositor modifier stops within original paste deadline; no stray paste')
+        paste_text(1)
+        passed('modifier releases after failed paste leave the next paste usable')
+        # Model a writable held keyboard with the same EVIOCGKEY state used by the production direct-write path.
+        # The preload guard forwards writes to this persistent fake keyboard instead of any live evdev device.
+        fifo = runtime / 'held-input'
+        os.mkfifo(fifo, 0o600)
+        held_fd = os.open(fifo, os.O_RDWR | os.O_CLOEXEC)
+        held = subprocess.Popen([str(BUILD / 'stack-input'), '--stdin'], stdin=held_fd)
+        cleanup.callback(stop, held)
+        gate = OUT / 'held-gate'
+        offset = len(daemon_text())
+        try:
+            gate.touch()
+            os.write(held_fd, b'29:1 56:1\n')
+            for number in range(2):
+                probe('ResetEvents')
+                before = daemon_text().count('stack-osd Pasted 1 items\n')
+                os.write(held_fd, b'47:1 47:0\n')
+                wait(lambda: len(json.loads(probe('Events'))) == 1 and
+                     daemon_text().count('stack-osd Pasted 1 items\n') > before, 'paste while Ctrl+Alt stay held')
+                assert base64.b64decode(json.loads(probe('Events'))[0]['text/plain']) == b'shortcut regression'
+            log = daemon_text()[offset:]
+            assert log.count('stack-key paste terminal= false image= false via=keyboard') == 2, log
+            assert 'stack-paste-key-intercepted' not in log, log
+        finally:
+            gate.unlink(missing_ok=True)
+            os.write(held_fd, b'56:0 29:0\n')
+            stop(held); os.close(held_fd); fifo.unlink()
+        passed('Ctrl+Alt stay held across two pastes; direct keyboard path restores Alt for the next shortcut')
+        shortcut('x'); wait(lambda: stack('State') == '0:0', 'regression fixture clear')
+    shortcut_regressions()
+    if os.environ.get('QRO_SHORTCUT_ONLY') == '1':
+        print('PASS shortcut regressions; logs and results:', OUT, flush=True)
+        sys.exit(0)
     if not TERMINAL_ONLY:
         # Actual installed Plasma plugin, private bus/config: file edits alone are not a reload.
         dbus('org.kde.klipper', '/klipper', 'org.kde.klipper.klipper.clearClipboardHistory')

@@ -51,11 +51,11 @@ private:
     bool restorePending = false;
     bool pasted = false, pasteSucceeded = false;
     QString directory, loadError, activeId, activeClass, targetId;
-    bool targetTerminal = false, targetLeft = false, copyChanged = false, keyRunning = false, readSeen = false;
+    bool targetTerminal = false, targetLeft = false, copyChanged = false, keyRunning = false, readSeen = false, pasteIntercepted = false;
     quint64 serial = 0;
     qsizetype pasteIndex = 0;
-    QTimer deadline, grace, modifiers;
-    QElapsedTimer modifierTime;
+    QTimer deadline, grace, modifiers, pasteRetry;
+    QElapsedTimer modifierTime, pasteKeyTime;
     QProcess keys;
     QProcess releaseKeys;
     std::function<void()> afterModifiers, afterKeys;
@@ -66,7 +66,8 @@ private:
     bool available();
     bool sameTarget() const;
     void waitModifiers(std::function<void()> next);
-    void key(bool copy, bool image, std::function<void()> next);
+    void key(bool copy, bool image, std::function<void()> next, int timeout = 1200);
+    void pasteKey();
     void releaseSyntheticKeys();
     void takeSnapshot(qint64 limit = ClipboardStack::maxBytes);
     void nextPaste();

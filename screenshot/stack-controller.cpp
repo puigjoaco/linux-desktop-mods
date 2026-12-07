@@ -35,7 +35,8 @@ struct InputDevice { ino_t inode = 0; int fd = -1; bool keyboard = false; bool w
 QHash<QString, InputDevice> inputDevices;
 // The last probe's writable keyboard with a modifier held, or -1; key() writes the copy/paste keys into it.
 int heldKeyboard = -1;
-ModifierState physicalModifiers() {
+// altOnly: report Held only for Alt, which ydotool never presses (its virtual device may hold Ctrl/Shift).
+ModifierState physicalModifiers(bool altOnly = false) {
     bool keyboard = false;
     heldKeyboard = -1;
     constexpr int modifierKeys[]{KEY_LEFTCTRL, KEY_RIGHTCTRL, KEY_LEFTALT, KEY_RIGHTALT, KEY_LEFTSHIFT, KEY_RIGHTSHIFT, KEY_LEFTMETA, KEY_RIGHTMETA};
@@ -79,7 +80,7 @@ ModifierState physicalModifiers() {
         }
         keyboard = true;
         for (int key : modifierKeys) {
-            if (!bit(state, key)) continue;
+            if (!bit(state, key) || (altOnly && key != KEY_LEFTALT && key != KEY_RIGHTALT)) continue;
             if (!transient && device.writable) heldKeyboard = device.fd;
             return ModifierState::Held;
         }
@@ -133,6 +134,11 @@ StackController::StackController(QObject *parent) : QObject(parent), clipboard(t
     QDBusConnection::sessionBus().registerObject(QStringLiteral("/Stack"), this, QDBusConnection::ExportAllSlots | QDBusConnection::ExportAllSignals);
     deadline.setSingleShot(true);
     grace.setSingleShot(true);
+    pasteRetry.setSingleShot(true);
+    pasteRetry.setInterval(30);
+    connect(&pasteRetry, &QTimer::timeout, this, [this] {
+        if (operation == Operation::Pasting && !readSeen) pasteKey();
+    });
     modifiers.setInterval(15);
     connect(&modifiers, &QTimer::timeout, this, [this] {
         if (modifiers.interval() != 15) modifiers.setInterval(15);
@@ -224,13 +230,13 @@ StackController::StackController(QObject *parent) : QObject(parent), clipboard(t
         if (!sameTarget() || locked()) { restore(QStringLiteral("Focus changed")); return; }
         setOperation(Operation::Pasting);
         readSeen = false;
-        key(false, kind(pasteItems[pasteIndex]) == Kind::Image, [this] {
-            if (readSeen) grace.start(100);
-        });
+        pasteKeyTime.start();
+        pasteKey();
     });
     connect(&clipboard, &StackClipboard::consumed, this, [this](quint64 id, const QString &format) {
         if (id != serial || operation != Operation::Pasting) return;
         readSeen = true;
+        pasteRetry.stop();
         qInfo().noquote() << "stack-consumed" << pasteIndex << format;
         if (!keyRunning) grace.start(100);
     });
@@ -294,7 +300,7 @@ void StackController::shutdown() {
     if (operation == Operation::Stopping) return;
     setOperation(Operation::Stopping);
     ++serial; // Invalidate all queued offer/snapshot/consumer callbacks before stopping key work.
-    modifiers.stop(); deadline.stop(); grace.stop();
+    modifiers.stop(); deadline.stop(); grace.stop(); pasteRetry.stop();
     afterKeys = {}; afterModifiers = {};
     keys.disconnect(this);
     if (keyRunning || keys.state() != QProcess::NotRunning) {
@@ -451,6 +457,15 @@ void StackController::copy() {
     });
 }
 void StackController::paste() {
+    // EVIOCGKEY can report released before keyd/KWin processes the release. If our Ctrl+V comes back as
+    // Ctrl+Alt+V, KGlobalAccel consumed it instead of delivering it to the app. Retry only that intercepted key,
+    // never an ordinary no-read timeout (a slow app could still consume it). Keep the same offer and deadline.
+    // A real second press has Alt physically down; one seen while Alt reads released is our intercepted key.
+    if (operation == Operation::Pasting && keyRunning && !readSeen && physicalModifiers(true) == ModifierState::Released) {
+        qInfo() << QDateTime::currentMSecsSinceEpoch() << "stack-paste-key-intercepted";
+        pasteIntercepted = true;
+        return;
+    }
     qInfo() << QDateTime::currentMSecsSinceEpoch() << "stack-paste-pressed";
     if (!available()) return;
     if (items.isEmpty()) { osd(QStringLiteral("Stack empty")); return; }
@@ -472,7 +487,17 @@ void StackController::takeSnapshot(qint64 limit) {
         if (id == serial && (operation == Operation::CopySnapshot || operation == Operation::RestoreSnapshot)) osd(QStringLiteral("Reading clipboard…"));
     });
 }
-void StackController::key(bool copy, bool image, std::function<void()> next) {
+void StackController::pasteKey() {
+    if (!sameTarget() || locked()) { restore(QStringLiteral("Focus changed")); return; }
+    const int remaining = 1200 - int(pasteKeyTime.elapsed());
+    if (remaining <= 0) { restore(QStringLiteral("Paste stopped: no read")); return; }
+    pasteIntercepted = false;
+    key(false, kind(pasteItems[pasteIndex]) == Kind::Image, [this] {
+        if (readSeen) grace.start(100);
+        else if (pasteIntercepted) pasteRetry.start();
+    }, remaining);
+}
+void StackController::key(bool copy, bool image, std::function<void()> next, int timeout) {
     const auto state = physicalModifiers();
     const bool inject = state == ModifierState::Held && heldKeyboard >= 0;
     if (state != ModifierState::Released && !inject) {
@@ -486,7 +511,7 @@ void StackController::key(bool copy, bool image, std::function<void()> next) {
         qInfo().noquote() << QDateTime::currentMSecsSinceEpoch() << "stack-key" << (copy ? "copy" : "paste") << "terminal=" << targetTerminal << "image=" << image << "via=keyboard";
         afterKeys = std::move(next);
         keyRunning = true;
-        deadline.start(1200);
+        deadline.start(timeout);
         const bool ok = writeShortcutKeys(heldKeyboard, copy, shift);
         QTimer::singleShot(0, this, [this, ok] {
             if (!keyRunning) return;
@@ -509,7 +534,7 @@ void StackController::key(bool copy, bool image, std::function<void()> next) {
     qInfo().noquote() << QDateTime::currentMSecsSinceEpoch() << "stack-key" << (copy ? "copy" : "paste") << "terminal=" << targetTerminal << "image=" << image;
     afterKeys = std::move(next);
     keyRunning = true;
-    deadline.start(1200);
+    deadline.start(timeout);
     keys.start(QStringLiteral("ydotool"), args);
 }
 void StackController::releaseSyntheticKeys() {
@@ -528,13 +553,13 @@ void StackController::nextPaste() {
     clipboard.offer(item, ++serial);
 }
 void StackController::restore(const QString &message) {
-    grace.stop(); deadline.stop();
+    grace.stop(); deadline.stop(); pasteRetry.stop();
     completion = message;
     setOperation(Operation::Restoring);
     clipboard.offer(original, ++serial);
 }
 void StackController::finish(const QString &message) {
-    modifiers.stop(); deadline.stop(); grace.stop();
+    modifiers.stop(); deadline.stop(); grace.stop(); pasteRetry.stop();
     setOperation(Operation::Idle);
     pasteSucceeded = false;
     pasteItems.clear(); if (!restorePending) original.clear(); afterKeys = {}; afterModifiers = {};

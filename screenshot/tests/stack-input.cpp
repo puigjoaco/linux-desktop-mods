@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <unistd.h>
 #include <string>
+#include <sstream>
+#include <iostream>
 int main(int argc, char **argv) {
     const char *displayName = getenv("WAYLAND_DISPLAY");
     if (!displayName || strncmp(displayName, "qro-stack-test", 14) != 0) return 2;
@@ -30,7 +32,20 @@ int main(int argc, char **argv) {
         wl_display_disconnect(display);
         return 0;
     }
-    if (argc > 1 && strcmp(argv[1], "drag") == 0) {
+    if (argc > 1 && strcmp(argv[1], "--stdin") == 0) {
+        // A second persistent keyboard models keyd keeping modifiers in KWin while evdev already reports up.
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            std::istringstream batch(line);
+            std::string token;
+            while (batch >> token) {
+                unsigned key, pressed;
+                if (sscanf(token.c_str(), "%u:%u", &key, &pressed) == 2)
+                    org_kde_kwin_fake_input_keyboard_key(input, key, pressed);
+            }
+            wl_display_roundtrip(display);
+        }
+    } else if (argc > 1 && strcmp(argv[1], "drag") == 0) {
         org_kde_kwin_fake_input_pointer_motion_absolute(input, wl_fixed_from_int(atoi(argv[2])), wl_fixed_from_int(atoi(argv[3])));
         wl_display_roundtrip(display); usleep(30000);
         org_kde_kwin_fake_input_button(input, 272, 1);
@@ -49,10 +64,13 @@ int main(int argc, char **argv) {
         wl_display_roundtrip(display);
         usleep(30000);
     } else {
+        unsigned delay = 0;
         for (int i = 1; i < argc; ++i) {
+            if (sscanf(argv[i], "--key-delay=%u", &delay) == 1) continue;
             unsigned key, pressed;
             if (sscanf(argv[i], "%u:%u", &key, &pressed) != 2) continue;
             org_kde_kwin_fake_input_keyboard_key(input, key, pressed);
+            if (delay) { wl_display_roundtrip(display); usleep(delay * 1000); }
         }
         // One ordered batch releases the shortcut modifiers before KWin dispatches the resulting D-Bus action.
         // These virtual keys are absent from /dev/input; physical held-modifier behavior is checked separately.
