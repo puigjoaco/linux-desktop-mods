@@ -46,6 +46,7 @@ public:
     bool custom = false;
     bool suppressCopy = false;
     bool ignorePaste = false;
+    bool eagerRead = false;
     int pasteDelay = 0;
     int clicks = 0, scrolls = 0;
     QJsonArray windows, activations;
@@ -59,6 +60,8 @@ public:
             snapshot[QStringLiteral("_error")] = error;
             if (saveNext) { savedReady = error.isEmpty(); saved = item; saveNext = false; }
         });
+        // Like apps that read each new selection at once, before any paste key reaches them.
+        connect(&raw, &StackClipboard::changed, this, [this] { if (eagerRead) raw.snapshot(++serial, std::numeric_limits<qint64>::max()); });
     }
     void receivePaste(bool shift) {
         Item item;
@@ -146,6 +149,7 @@ public slots:
     void SuppressCopy(bool suppress) { suppressCopy = suppress; }
     void IgnorePaste(bool ignore) { ignorePaste = ignore; }
     void PasteDelay(int milliseconds) { pasteDelay = milliseconds; }
+    void EagerRead(bool eager) { eagerRead = eager; }
     void Custom(const QString &mode, const QString &value) {
         source.clear(); custom = true;
         if (mode == QLatin1String("image")) {

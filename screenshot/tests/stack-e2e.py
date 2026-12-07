@@ -346,6 +346,30 @@ with contextlib.ExitStack() as cleanup:
             delayed_keys('56:0 29:0')
             delayed.stdin.close(); delayed.wait(timeout=5)
         passed('second keyboard: delayed modifier release; intercepted Ctrl+V retried, one paste')
+        # An app may read a new clipboard offer on its own before KGlobalAccel reports our intercepted Ctrl+V.
+        # That read is not the paste: the intercepted key must still be retried, not answered with "Stack busy".
+        probe('ResetEvents')
+        offset = len(daemon_text())
+        probe('EagerRead', 'true')
+        delayed = subprocess.Popen([str(BUILD / 'stack-input'), '--stdin'], stdin=subprocess.PIPE, text=True)
+        cleanup.callback(stop, delayed)
+        try:
+            delayed_keys('29:1 56:1 47:1 47:0')
+            wait(lambda: 'stack-paste-key-intercepted' in daemon_text()[offset:] or
+                 daemon_text()[offset:].count('stack-paste-pressed') > 1, 'synthetic Ctrl+V intercepted with an eager reader')
+            delayed_keys('56:0 29:0')
+            wait(lambda: re.search(r'stack-osd (Pasted|Stack busy|Paste stopped|Paste key failed)', daemon_text()[offset:]) and
+                 stack('State') == '0:1', 'paste after an eager read')
+            log = daemon_text()[offset:]
+            events = json.loads(probe('Events'))
+            assert len(events) == 1 and base64.b64decode(events[0]['text/plain']) == b'shortcut regression', (events, log)
+            assert log.count('stack-paste-pressed') == 1 and 'Stack busy' not in log, log
+            assert 'stack-paste-key-intercepted early-read' in log, log
+        finally:
+            delayed_keys('56:0 29:0')
+            delayed.stdin.close(); delayed.wait(timeout=5)
+            probe('EagerRead', 'false')
+        passed('eager clipboard reader before an intercepted Ctrl+V: retried, one paste')
         paste_text(1)
         assert len(json.loads(probe('Events'))) == 1
         passed('modifiers released before paste: one paste without retry')
