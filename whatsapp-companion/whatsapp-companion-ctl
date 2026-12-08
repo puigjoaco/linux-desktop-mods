@@ -1,0 +1,204 @@
+#!/bin/bash
+# Stop, start and debug WhatsApp Companion (AppImage) without SIGBUS crashes.
+#
+# Electron's main process moves itself into its own systemd scope, so
+# `systemctl stop` kills the AppImage runtime and Electron's children but not
+# the main process. The runtime then unmounts /tmp/.mount_* under the running
+# main process, which dies with SIGBUS. Here only the main process gets
+# SIGTERM; it closes its children, and the runtime then unmounts and exits.
+set -euo pipefail
+
+cdp_unit=whatsapp-companion-cdp
+autostart_unit='app-whatsapp\x2dcompanion@autostart.service'
+autostart_file=${XDG_CONFIG_HOME:-$HOME/.config}/autostart/whatsapp-companion.desktop
+user_data=${XDG_CONFIG_HOME:-$HOME/.config}/WhatsApp\ Companion
+wait_seconds=${WHATSAPP_COMPANION_STOP_WAIT:-25}
+
+usage() {
+    cat <<'EOF'
+Usage: whatsapp-companion-ctl COMMAND
+  stop              Close every running Companion cleanly and wait until it is gone.
+  start             Start the normal hidden Companion (its autostart unit).
+  restart           stop, then start.
+  cdp-start [PORT]  Stop, then start Companion hidden with remote debugging on
+                    127.0.0.1:PORT (default: a free port) in the unit
+                    whatsapp-companion-cdp. Prints the port.
+  cdp-stop          Close the debugging instance cleanly and start the normal one.
+  status            Show running Companion processes and units.
+  exec-stop [PID]   For a unit's ExecStop=: close PID cleanly and wait for the
+                    rest of the unit's processes to exit by themselves.
+EOF
+}
+
+# Main processes: the Electron binary inside an AppImage mount, without --type=.
+main_pids() {
+    local pid args
+    while read -r pid args; do
+        [[ $args == *' --type='* ]] && continue
+        echo "$pid"
+    done < <(pgrep -u "$UID" -a -f '^/tmp/\.mount_[^/]+/whatsapp-companion( |$)' || true)
+}
+
+# AppImage runtimes: they keep the mount until the app has exited.
+runtime_pids() {
+    pgrep -u "$UID" -f '/WhatsApp\.Companion-[^/]*\.AppImage( |$)' || true
+}
+
+alive() { kill -0 "$1" 2>/dev/null; }
+
+# Unmount AppImage mounts whose runtime died (they answer ENOTCONN).
+clean_stale_mounts() {
+    local _a _b _c _d m _rest
+    while read -r _a _b _c _d m _rest; do
+        [[ $m == /tmp/.mount_Whats* ]] || continue
+        if ! stat -- "$m/" >/dev/null 2>&1; then
+            fusermount3 -uz -- "$m" 2>/dev/null || fusermount -uz -- "$m" 2>/dev/null || true
+        fi
+    done </proc/self/mountinfo
+}
+
+# Wait until no Companion unit is starting, running or stopping (ExecStop
+# included) and the transient units are unloaded.
+settle_units() {
+    local unit state
+    for _ in {1..150}; do
+        local busy=0
+        for unit in "$autostart_unit" "$cdp_unit.service" whatsapp-companion.service; do
+            state=$(systemctl --user show -p ActiveState --value "$unit" 2>/dev/null || true)
+            [[ $state == inactive || $state == failed || -z $state ]] || busy=1
+        done
+        for unit in "$cdp_unit.service" whatsapp-companion.service; do
+            systemctl --user reset-failed "$unit" 2>/dev/null || true
+            [[ $(systemctl --user show -p LoadState --value "$unit" 2>/dev/null) == loaded ]] && busy=1
+        done
+        ((busy)) || return 0
+        sleep 0.2
+    done
+    echo 'A Companion unit is still stopping after 30s.' >&2
+    return 1
+}
+
+stop_all() {
+    local pids runtimes deadline pid
+    mapfile -t pids < <(main_pids)
+    mapfile -t runtimes < <(runtime_pids)
+    if ((${#pids[@]} == 0 && ${#runtimes[@]} == 0)); then
+        settle_units || return $?
+        clean_stale_mounts
+        echo 'Companion is not running.'
+        return 0
+    fi
+    ((${#pids[@]})) && kill -TERM "${pids[@]}" 2>/dev/null || true
+    deadline=$((SECONDS + wait_seconds))
+    while ((SECONDS < deadline)); do
+        local left=0
+        for pid in "${pids[@]}" "${runtimes[@]}"; do alive "$pid" && left=1; done
+        ((left)) || break
+        sleep 0.2
+    done
+    for pid in "${pids[@]}" "${runtimes[@]}"; do
+        if alive "$pid"; then
+            echo "Companion did not exit within ${wait_seconds}s (pid $pid still running)." >&2
+            return 1
+        fi
+    done
+    settle_units || return $?
+    clean_stale_mounts
+    echo 'Companion stopped.'
+}
+
+appimage() {
+    local path=${WHATSAPP_COMPANION_APPIMAGE:-}
+    if [[ -z $path && -f $autostart_file ]]; then
+        path=$(sed -n 's/^Exec="\{0,1\}\([^"]*\.AppImage\)"\{0,1\}.*/\1/p' "$autostart_file" | head -n1)
+    fi
+    if [[ -z $path ]]; then
+        path=$(ls -1t "$HOME"/Applications/WhatsApp.Companion-*.AppImage 2>/dev/null | head -n1 || true)
+    fi
+    if [[ -z $path || ! -x $path ]]; then
+        echo 'WhatsApp Companion AppImage not found (set WHATSAPP_COMPANION_APPIMAGE).' >&2
+        return 1
+    fi
+    echo "$path"
+}
+
+start_normal() {
+    if [[ -n $(main_pids) ]]; then echo 'Companion is already running.'; return 0; fi
+    if systemctl --user cat "$autostart_unit" >/dev/null 2>&1; then
+        systemctl --user start "$autostart_unit"
+    else
+        local app; app=$(appimage)
+        systemd-run --user --quiet --collect --unit=whatsapp-companion \
+            -p KillMode=mixed -p TimeoutStopSec=30 \
+            -p "ExecStop=$(readlink -f "$0") exec-stop \$MAINPID" -- "$app" --hidden
+    fi
+    echo 'Companion started (hidden).'
+}
+
+cdp_start() {
+    local port=${1:-0} app file deadline
+    [[ $port =~ ^[0-9]+$ ]] || { echo "Bad port: $port" >&2; return 2; }
+    app=$(appimage)
+    stop_all >&2 # stdout carries only the port
+    if ((port)) && curl -fs --max-time 1 -o /dev/null "http://127.0.0.1:$port/json/version"; then
+        echo "Port $port is already used by another debugger." >&2
+        return 1
+    fi
+    # Chromium rewrites this file at startup; drop the previous run's port.
+    file="$user_data/DevToolsActivePort"
+    rm -f -- "$file"
+    systemd-run --user --quiet --collect --unit="$cdp_unit" \
+        -p KillMode=mixed -p TimeoutStopSec=30 \
+        -p "ExecStop=$(readlink -f "$0") exec-stop \$MAINPID" \
+        -- "$app" --hidden --remote-debugging-port="$port" --remote-debugging-address=127.0.0.1
+    deadline=$((SECONDS + 30))
+    while ((SECONDS < deadline)); do
+        local found=$port
+        ((port == 0)) && [[ -f $file ]] && found=$(head -n1 "$file")
+        if [[ $found =~ ^[1-9][0-9]*$ ]] &&
+            curl -fs --max-time 1 -o /dev/null "http://127.0.0.1:$found/json/version"; then
+            echo "$found"
+            return 0
+        fi
+        sleep 0.2
+    done
+    echo "Debugging port not ready after 30s; see journalctl --user -u $cdp_unit." >&2
+    return 1
+}
+
+# ExecStop= helper: runs inside the unit's cgroup.
+exec_stop() {
+    local pid=${1:-} cg procs p deadline
+    if [[ $pid =~ ^[0-9]+$ ]] && alive "$pid"; then kill -TERM "$pid" 2>/dev/null || true; fi
+    cg=$(sed -n 's/^0:://p' /proc/self/cgroup)
+    deadline=$((SECONDS + wait_seconds))
+    while ((SECONDS < deadline)); do
+        local busy=0
+        [[ $pid =~ ^[0-9]+$ ]] && alive "$pid" && busy=1
+        if [[ -n $cg && -r /sys/fs/cgroup$cg/cgroup.procs ]]; then
+            mapfile -t procs <"/sys/fs/cgroup$cg/cgroup.procs"
+            for p in "${procs[@]}"; do [[ $p == "$$" ]] || busy=1; done
+        fi
+        ((busy)) || return 0
+        sleep 0.2
+    done
+    return 0 # systemd's KillMode takes over from here.
+}
+
+status() {
+    local pid
+    for pid in $(main_pids) $(runtime_pids); do ps -o pid=,args= -p "$pid" | cut -c1-160; done
+    systemctl --user --no-pager --plain list-units --all "$autostart_unit" "$cdp_unit.service" whatsapp-companion.service | head -n4
+}
+
+case ${1:-} in
+    stop) stop_all ;;
+    start) start_normal ;;
+    restart) stop_all && start_normal ;;
+    cdp-start) cdp_start "${2:-0}" ;;
+    cdp-stop) stop_all && start_normal ;;
+    status) status ;;
+    exec-stop) exec_stop "${2:-}" ;;
+    -h | --help | help) usage ;;
+    *) usage >&2; exit 2 ;;
+esac

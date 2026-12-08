@@ -10,6 +10,7 @@ Desktop tweaks for KDE Plasma 6 on Wayland, developed on Kubuntu 26.04. Fork of 
 | [Caps Lock](caps-lock-immediate/) | Caps Lock toggles on press for physical keyboards, with keyd crash recovery. |
 | [inotify limits](inotify-limits/) | Raises inotify instances to 1024 and watches to 1048576 so many agent sessions, editors and watchers fit. |
 | [KWin rules](kwin/) | Keeps WhatsApp Companion in the tray only. |
+| [WhatsApp Companion stop](whatsapp-companion/) | Stops WhatsApp Companion without SIGBUS crashes, and starts it with remote debugging for scripts. |
 
 ## Install
 
