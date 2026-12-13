@@ -4,9 +4,9 @@ Stops [WhatsApp Companion](https://github.com/puigjoaco/whatsapp-companion-linux
 
 Electron's main process moves itself into its own systemd scope. A plain `systemctl --user stop` then kills the AppImage runtime and Electron's children but not the main process; the runtime unmounts `/tmp/.mount_*` under it and it dies with SIGBUS. This happened on every logout, reboot and scripted restart.
 
-The fix sends SIGTERM only to Electron's main process. It closes its children, and the AppImage runtime then unmounts and exits by itself:
+The fix sends SIGTERM only to Electron's main process. It closes its children, and the AppImage runtime then unmounts and exits by itself. Chromium's zygotes exit a moment after the main process, so the runtime's keepalive pipe is held until every process from the mount is gone:
 
-- `clean-stop.conf` is a drop-in for the autostart unit (`app-whatsapp\x2dcompanion@autostart.service`, made from `~/.config/autostart/whatsapp-companion.desktop`): `KillMode=mixed` plus an `ExecStop=` that waits for the runtime. Logout, reboot and `systemctl --user stop` are clean.
+- `clean-stop.conf` is a drop-in for every `app-whatsapp\x2dcompanion@….service` unit: the autostart unit made from `~/.config/autostart/whatsapp-companion.desktop`, and the units Plasma starts when Companion is opened from the app launcher. It sets `KillMode=mixed` plus an `ExecStop=` that waits for the runtime. Logout, reboot and `systemctl --user stop` are clean.
 - `whatsapp-companion-ctl` is the command for scripts and agents:
 
 | Command | What it does |
@@ -25,7 +25,7 @@ It also unmounts leftover `/tmp/.mount_Whats*` mounts from earlier crashes.
 ./whatsapp-companion/install.sh
 ```
 
-It needs `curl` for `cdp-start`. It copies the command to `~/.local/bin` and the drop-in to `~/.config/systemd/user/`, then reloads systemd. `./whatsapp-companion/rollback.sh` removes both. `tests/install-test.sh` checks both scripts against a temporary home.
+It needs `curl` for `cdp-start`. It copies the command to `~/.local/bin` and the drop-in to `~/.config/systemd/user/` (removing the older autostart-only copy), then reloads systemd. `./whatsapp-companion/rollback.sh` removes both. `tests/install-test.sh` checks both scripts against a temporary home.
 
 Check after a stop: `coredumpctl list --since -5min` shows no `whatsapp-companion` entries.
 

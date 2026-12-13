@@ -6,10 +6,16 @@
 # the main process. The runtime then unmounts /tmp/.mount_* under the running
 # main process, which dies with SIGBUS. Here only the main process gets
 # SIGTERM; it closes its children, and the runtime then unmounts and exits.
+#
+# The runtime unmounts as soon as no process holds the read end of its
+# keepalive pipe. Only the main process holds it, and Chromium's zygotes exit
+# a moment after the main process, so they could still fault on the vanished
+# mount. A copy of that pipe is held until every process from the mount is gone.
 set -euo pipefail
 
 cdp_unit=whatsapp-companion-cdp
 autostart_unit='app-whatsapp\x2dcompanion@autostart.service'
+app_units='app-whatsapp\x2dcompanion@*.service' # autostart and launcher instances
 autostart_file=${XDG_CONFIG_HOME:-$HOME/.config}/autostart/whatsapp-companion.desktop
 user_data=${XDG_CONFIG_HOME:-$HOME/.config}/WhatsApp\ Companion
 wait_seconds=${WHATSAPP_COMPANION_STOP_WAIT:-25}
@@ -46,6 +52,47 @@ runtime_pids() {
 
 alive() { kill -0 "$1" 2>/dev/null; }
 
+held_fds=() held_mounts=()
+
+# Hold the runtimes' keepalive pipes through the main processes given.
+hold_mounts() {
+    local pid rt link target fd arg0
+    local -A runtime_pipes=()
+    for rt in $(runtime_pids); do
+        for link in /proc/"$rt"/fd/*; do
+            link=$(readlink -- "$link" 2>/dev/null) || continue
+            [[ $link == pipe:* ]] && runtime_pipes[$link]=1
+        done
+    done
+    for pid in "$@"; do
+        IFS= read -r -d '' arg0 </proc/"$pid"/cmdline 2>/dev/null || continue
+        [[ $arg0 =~ ^(/tmp/\.mount_[^/]+)/ ]] || continue
+        held_mounts+=("${BASH_REMATCH[1]}")
+        for link in /proc/"$pid"/fd/*; do
+            target=$(readlink -- "$link" 2>/dev/null) || continue
+            [[ ${runtime_pipes[$target]:-} ]] || continue
+            # Read-write never blocks, even if the runtime just closed its end.
+            { exec {fd}<>"$link"; } 2>/dev/null && held_fds+=("$fd")
+        done
+    done
+}
+
+# Wait (until deadline $1) for every process from the held mounts, then let
+# the runtimes unmount.
+release_mounts() {
+    local deadline=$1 m fd
+    while ((SECONDS < deadline)); do
+        local left=0
+        for m in "${held_mounts[@]}"; do
+            pgrep -u "$UID" -f "^${m//./\\.}/" >/dev/null && left=1
+        done
+        ((left)) || break
+        sleep 0.1
+    done
+    for fd in "${held_fds[@]}"; do exec {fd}>&-; done
+    held_fds=() held_mounts=()
+}
+
 # Unmount AppImage mounts whose runtime died (they answer ENOTCONN).
 clean_stale_mounts() {
     local _a _b _c _d m _rest
@@ -63,7 +110,8 @@ settle_units() {
     local unit state
     for _ in {1..150}; do
         local busy=0
-        for unit in "$autostart_unit" "$cdp_unit.service" whatsapp-companion.service; do
+        for unit in "$autostart_unit" "$cdp_unit.service" whatsapp-companion.service \
+            $(systemctl --user list-units --all --plain --no-legend "$app_units" 2>/dev/null | awk '{print $1}'); do
             state=$(systemctl --user show -p ActiveState --value "$unit" 2>/dev/null || true)
             [[ $state == inactive || $state == failed || -z $state ]] || busy=1
         done
@@ -88,8 +136,10 @@ stop_all() {
         echo 'Companion is not running.'
         return 0
     fi
-    ((${#pids[@]})) && kill -TERM "${pids[@]}" 2>/dev/null || true
     deadline=$((SECONDS + wait_seconds))
+    hold_mounts "${pids[@]}"
+    ((${#pids[@]})) && kill -TERM "${pids[@]}" 2>/dev/null || true
+    release_mounts "$deadline"
     while ((SECONDS < deadline)); do
         local left=0
         for pid in "${pids[@]}" "${runtimes[@]}"; do alive "$pid" && left=1; done
@@ -168,10 +218,13 @@ cdp_start() {
 
 # ExecStop= helper: runs inside the unit's cgroup.
 exec_stop() {
-    local pid=${1:-} cg procs p deadline
-    if [[ $pid =~ ^[0-9]+$ ]] && alive "$pid"; then kill -TERM "$pid" 2>/dev/null || true; fi
+    local pid=${1:-} cg procs p deadline=$((SECONDS + wait_seconds))
+    if [[ $pid =~ ^[0-9]+$ ]] && alive "$pid"; then
+        hold_mounts "$pid"
+        kill -TERM "$pid" 2>/dev/null || true
+        release_mounts "$deadline"
+    fi
     cg=$(sed -n 's/^0:://p' /proc/self/cgroup)
-    deadline=$((SECONDS + wait_seconds))
     while ((SECONDS < deadline)); do
         local busy=0
         [[ $pid =~ ^[0-9]+$ ]] && alive "$pid" && busy=1
@@ -188,7 +241,7 @@ exec_stop() {
 status() {
     local pid
     for pid in $(main_pids) $(runtime_pids); do ps -o pid=,args= -p "$pid" | cut -c1-160; done
-    systemctl --user --no-pager --plain list-units --all "$autostart_unit" "$cdp_unit.service" whatsapp-companion.service | head -n4
+    systemctl --user --no-pager --plain --no-legend list-units --all "$app_units" "$cdp_unit.service" whatsapp-companion.service
 }
 
 case ${1:-} in
