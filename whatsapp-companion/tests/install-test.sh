@@ -23,7 +23,7 @@ expect 'ctl parses' 0 $?
 expect 'ctl installed' 755 "$(stat -c %a "$bin")"
 expect 'drop-in installed' same "$(cmp -s "$dir/clean-stop.conf" "$dropin" && echo same || echo different)"
 expect 'drop-in stops only the main process' 'KillMode=mixed' "$(grep '^KillMode=' "$dropin")"
-expect 'drop-in waits through the ctl' 'ExecStop=%h/.local/bin/whatsapp-companion-ctl exec-stop $MAINPID' "$(grep '^ExecStop=' "$dropin")"
+expect 'drop-in waits through the ctl' "ExecStop=%h/.local/bin/whatsapp-companion-ctl exec-stop \$MAINPID" "$(grep '^ExecStop=' "$dropin")"
 expect 'older autostart-only drop-in removed' no "$([[ -e ${old_dropin%/*} ]] && echo yes || echo no)"
 expect 'daemon reloaded' 'systemctl --user daemon-reload' "$(tail -n1 "$work/systemctl.log")"
 expect 'help works' 0 "$("$bin" --help >/dev/null; echo $?)"
@@ -33,6 +33,24 @@ expect 'exec-stop with no pid returns' 0 "$(WHATSAPP_COMPANION_STOP_WAIT=1 "$bin
 "$dir/rollback.sh" >/dev/null
 expect 'rollback removes ctl' no "$([[ -e $bin ]] && echo yes || echo no)"
 expect 'rollback removes drop-in dir' no "$([[ -e ${dropin%/*} ]] && echo yes || echo no)"
+
+# The session installer in WhatsApp Companion Linux links ctl to the launcher.
+app=${bin%-ctl}
+ln -s "$HOME/build.test/launcher.cjs" "$app"
+ln -s "$app" "$bin"
+mkdir -p "${dropin%/*}"
+echo preserved >"$dropin"
+cp "$work/systemctl.log" "$work/before"
+for script in install rollback; do
+    if "$dir/$script.sh" >/dev/null 2>&1; then
+        echo "FAIL $script accepted versioned launcher"
+        failures=$((failures + 1))
+    fi
+    expect "$script leaves ctl" "$app" "$(readlink "$bin")"
+    expect "$script leaves launcher" "$HOME/build.test/launcher.cjs" "$(readlink "$app")"
+    expect "$script leaves drop-in" preserved "$(cat "$dropin")"
+    expect "$script skips reload" same "$(cmp -s "$work/before" "$work/systemctl.log" && echo same || echo different)"
+done
 
 if ((failures)); then echo "$failures failed."; exit 1; fi
 echo 'All passed.'

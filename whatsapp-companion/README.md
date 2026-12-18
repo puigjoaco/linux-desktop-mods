@@ -21,6 +21,8 @@ It also unmounts leftover `/tmp/.mount_Whats*` mounts from earlier crashes.
 
 ## Install
 
+Use these scripts only for the standalone AppImage. The versioned session launcher manages the same command paths. Both installation and rollback stop before making changes if either command is a symlink.
+
 ```sh
 ./whatsapp-companion/install.sh
 ```

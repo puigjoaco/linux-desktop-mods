@@ -1,6 +1,6 @@
-# linux-desktop-mods
+# Linux Desktop Mods
 
-Desktop tweaks for KDE Plasma 6 on Wayland, developed on Kubuntu 26.04. Fork of [StantonMatt/desktop-config](https://github.com/StantonMatt/desktop-config). Each tweak lives in its own folder with its own installer and rollback.
+Desktop tweaks for KDE Plasma 6 on Wayland, developed on Kubuntu 26.04. Publish to `origin` (`puigjoaco/linux-desktop-mods`) and fetch updates from the original project via `upstream`. Each tweak lives in its own folder with its own installer and rollback.
 
 | Tweak | What it does |
 | --- | --- |

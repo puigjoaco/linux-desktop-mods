@@ -14,7 +14,6 @@ import signal
 import sys
 import time
 import tempfile
-import shutil
 import re
 from PIL import Image
 
@@ -23,30 +22,56 @@ BUILD = pathlib.Path(sys.argv[1]).resolve()
 OUT = pathlib.Path(os.environ.get('QRO_STACK_OUT') or pathlib.Path.home() / '.cache/agent-scratch/desktop-config/clipboard-stack/e2e')
 OUT.mkdir(parents=True, exist_ok=True)
 TERMINAL_ONLY = os.environ.get('QRO_TERMINAL_ONLY') == '1'
-# Keep the socket path short (sockaddr_un allows only 108 bytes), alongside the scratch build.
-runtime = pathlib.Path(os.environ.get('QRO_STACK_RUNTIME') or tempfile.mkdtemp(prefix='r-', dir=BUILD.parent))
-os.environ['QRO_STACK_RUNTIME'] = str(runtime)
-runtime.mkdir(exist_ok=True, mode=0o700)
-os.chmod(runtime, 0o700)
-os.environ.update(XDG_RUNTIME_DIR=str(runtime), WAYLAND_DISPLAY='qro-stack-test-0',
-                  XDG_CONFIG_HOME=str(OUT / 'config'), XDG_DATA_HOME=str(OUT / 'data'),
-                  XDG_STATE_HOME=str(OUT / 'state'), XDG_CACHE_HOME=str(OUT / 'cache'),
-                  QT_QPA_PLATFORM='wayland', KWIN_COMPOSE='O2', QT_QUICK_BACKEND='software',
-                  XDG_CURRENT_DESKTOP='KDE', KDE_FULL_SESSION='true')
-os.environ.pop('DISPLAY', None)
-os.environ.pop('SESSION_MANAGER', None)
-os.environ.pop('DBUS_STARTER_ADDRESS', None)
-os.environ.pop('DBUS_STARTER_BUS_TYPE', None)
-os.environ.pop('QT_WAYLAND_RECONNECT', None)
+# Start a separate bus without any service directories or systemd activation.
 if '--inner' not in sys.argv:
-    child = subprocess.Popen(['dbus-run-session', '--', sys.executable, str(__file__), str(BUILD), '--inner'], start_new_session=True)
-    try: result = child.wait()
-    finally:
-        # Includes any portal/desktop service D-Bus activated in this test's private process group.
-        try: os.killpg(child.pid, signal.SIGTERM)
-        except ProcessLookupError: pass
-        shutil.rmtree(runtime, ignore_errors=True)
+    # Only remove a private child of any caller-supplied scratch directory.
+    parent = pathlib.Path(os.environ.get('QRO_STACK_RUNTIME') or '/tmp').resolve()
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='qro-', dir=parent, ignore_cleanup_errors=True) as tmp:
+        runtime = pathlib.Path(tmp)
+        home = runtime / 'home'
+        home.mkdir(mode=0o700)
+        (home / 'config-dirs').mkdir(mode=0o700)
+        config = runtime / 'bus.conf'
+        config.write_text("""<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <policy context="default">
+    <allow own="*"/>
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+  </policy>
+</busconfig>
+""")
+        env = os.environ.copy()
+        for key in ('DISPLAY', 'SESSION_MANAGER', 'DBUS_STARTER_ADDRESS', 'DBUS_STARTER_BUS_TYPE',
+                    'DBUS_SESSION_BUS_ADDRESS', 'QT_WAYLAND_RECONNECT', 'WAYLAND_SOCKET',
+                    'XAUTHORITY', 'XDG_SESSION_ID', 'XDG_MENU_PREFIX'):
+            env.pop(key, None)
+        env.update(HOME=str(home), QRO_STACK_OUT=str(OUT), XDG_RUNTIME_DIR=tmp,
+                   WAYLAND_DISPLAY='qro-stack-test-0', XDG_CONFIG_DIRS=str(home / 'config-dirs'),
+                   XDG_CONFIG_HOME=str(OUT / 'config'), XDG_DATA_HOME=str(OUT / 'data'),
+                   XDG_STATE_HOME=str(OUT / 'state'), XDG_CACHE_HOME=str(OUT / 'cache'),
+                   QT_QPA_PLATFORM='wayland', KWIN_COMPOSE='O2', QT_QUICK_BACKEND='software',
+                   XDG_CURRENT_DESKTOP='KDE', KDE_FULL_SESSION='true')
+        child = subprocess.Popen(['dbus-run-session', '--config-file=' + str(config), '--',
+                                  sys.executable, str(__file__), str(BUILD), '--inner'],
+                                 env=env, start_new_session=True)
+        try: result = child.wait()
+        finally:
+            try: os.killpg(child.pid, signal.SIGTERM)
+            except ProcessLookupError: pass
     sys.exit(result)
+
+runtime = pathlib.Path(os.environ['XDG_RUNTIME_DIR'])
+if pathlib.Path.home() != runtime / 'home' or not (runtime / 'bus.conf').is_file():
+    sys.exit('Run the outer harness to create an isolated HOME and bus.')
+activatable = subprocess.check_output(
+    ['busctl', '--address=' + os.environ['DBUS_SESSION_BUS_ADDRESS'], 'call',
+     'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+     'ListActivatableNames'], text=True, timeout=10).strip()
+if activatable not in ('as 0', 'as 1 "org.freedesktop.DBus"'):
+    sys.exit('Unexpected D-Bus activation in the isolated session.')
 (OUT / 'bus-address').write_text(os.environ['DBUS_SESSION_BUS_ADDRESS'])
 os.environ['QT_LOGGING_RULES'] = 'org.kde.klipper.debug=true;kf.guiaddons.debug=true'
 bin_dir = OUT / 'bin'
@@ -62,6 +87,10 @@ apps.mkdir(parents=True, exist_ok=True)
 (apps / 'qro-stack-probe.desktop').write_text('[Desktop Entry]\nType=Application\nName=QRO isolated clipboard probe\nExec=' + str(BUILD / 'stack-probe') + '\nNoDisplay=true\nX-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n')
 config = OUT / 'config'
 config.mkdir(exist_ok=True)
+# Without the system menus, KService needs a private menu to index the fake-input helper.
+(config / 'menus').mkdir(exist_ok=True)
+(config / 'menus/applications.menu').write_text(
+    '<Menu><Name>Applications</Name><DefaultAppDirs/><Include><All/></Include></Menu>\n')
 (config / 'kglobalshortcutsrc').write_text('[services][org.kde.spectacle.desktop]\n_launch=none\n')
 (config / 'klipperrc').write_text('[General]\nMaxClipItems=40\nKeepClipboardContents=true\nIgnoreImages=false\n')
 (config / 'quick-region-overlayrc').write_text('[Stack]\nNewStackAfterPaste=true\n')
