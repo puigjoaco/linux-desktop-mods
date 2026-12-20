@@ -2,7 +2,7 @@
 
 Este proyecto mantiene los ajustes de KDE Plasma en Linux. Publica en `origin` (`puigjoaco/linux-desktop-mods`) y recibe las actualizaciones del proyecto original por `upstream`. Envía al proyecto `102-Linux-Crash-Watch` los errores y caídas de Linux que aparezcan aquí; este proyecto es solo para los mods.
 
-Donde choque con las reglas generales, rigen las generales.
+En el texto original rigen las reglas generales donde haya conflicto.
 
 - Antes de crear un PR autorizado, verifica que el repositorio base sea `puigjoaco/linux-desktop-mods`. No uses una herramienta que elija el original sin dejarte confirmar el destino. Al integrar cambios del original comprueba si ya incluyen aportes propios.
 - No ejecutes `screenshot/tests/stack-live.py`: enfoca una ventana e inyecta teclas, lo que prohíbe `comandos.md`. Si hace falta esa prueba, deja al usuario el comando exacto.

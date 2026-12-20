@@ -7,4 +7,4 @@
 - En el panel de `Meta+V` (`clipboard-panel/`), elegir una tarjeta solo copia y nunca reordena la lista. El usuario pega con Ctrl+V.
 - Para la pila del portapapeles sigue `screenshot/README.md` y conserva el panel independiente de `Meta+V`. Al instalar, eleva `MaxClipItems` a 100 solo si falta o es inferior. Conserva un límite mayor y el respaldo original de configuración. Bajar el límite puede perder entradas que una reversión no recupera.
 - Si en el portátil MSI hay trabajo de agentes y KDE avisa que se agotan los recursos de inotify, comprueba los límites y propón el ajuste de `inotify-limits/README.md`.
-- Para Companion comprueba qué lanzador gestiona el equipo. El auxiliar de `whatsapp-companion/` es para AppImage. No sobrescribas ni retires con él los comandos de la instalación por versiones del proyecto 93. Aplica el particular general `whatsapp.md`.
+- Para Companion comprueba qué lanzador gestiona el equipo. El auxiliar de `whatsapp-companion/` es para AppImage. No sobrescribas ni retires con él los comandos de la instalación por versiones del proyecto 93.
