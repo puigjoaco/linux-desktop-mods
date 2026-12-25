@@ -34,6 +34,20 @@ cd linux-desktop-mods && git pull
 ./mattux/install.sh
 ```
 
+## Tests
+
+GitHub Actions builds the C++ tweaks and runs every unit and script test on each push to `main` and each pull request (`.github/workflows/ci.yml`). The harnesses that open windows are run by hand:
+
+| Harness | Why it is not in CI |
+| --- | --- |
+| `screenshot/tests/stack-e2e.py` | Starts a private KWin with the installed Klipper and Konsole, reads the machine's keyboard devices and checks reaction times. |
+| `screenshot/tests/stack-shutdown.py` | Starts a private KWin and hands the clipboard to services of the user's systemd. |
+| `mattux/tests/isolated-ui.py` | Starts a private KWin with a mock screenshot service; needs `python3-dbus` and `python3-gi`. |
+| `screenshot/tests/stack-live.py` | Types on the real desktop. Only the user runs it. |
+| `screenshot/measurements/harness/` | Measures the installed capture on the real desktop; `run.py` injects keys and pointer moves through `sudo`. Only the user runs it. |
+
+keyd and the kernel's inotify limits are not changed in tests: those scripts run against temporary folders.
+
 ## Uninstall
 
 `./mattux/rollback.sh`, then `./screenshot/rollback.sh` (restores Spectacle's keys). Details are in each folder's README.

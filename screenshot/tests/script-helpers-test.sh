@@ -482,10 +482,11 @@ readlink /proc/$$/fd/* >"$HOME/helper-fds.tmp"; mv -- "$HOME/helper-fds.tmp" "$H
 exec sleep 30
 STUB
 chmod +x -- "$HOME/bin/spectacle"
+# From here on the stub also stands in for Spectacle on machines without it, such as a CI runner.
+PATH=$HOME/bin:$PATH
 for take in take_lock true; do
     rm -f -- "$HOME/helper-fds"
     message=$(
-        PATH=$HOME/bin:$PATH
         spectacle_action_present() { [[ -e $HOME/helper-fds ]]; }
         "$take"
         start_spectacle_action
@@ -499,8 +500,8 @@ done
 sleep 30 &
 helper=$!
 message=$( (set +e; spectacle_pid=$helper; recover='rollback.sh'; work=$HOME/work; mkdir -p "$work"; (exit 1); on_exit) 2>&1 )
-if kill -0 "$helper" 2>/dev/null; then echo 'FAIL: the exit handler left the Spectacle helper running'; failures=$((failures + 1)); kill "$helper"; fi
-wait "$helper" 2>/dev/null || true
+status=0; wait "$helper" 2>/dev/null || status=$?
+[[ $status == 143 ]] || { echo 'FAIL: the exit handler left the Spectacle helper running'; failures=$((failures + 1)); }
 [[ $message == *'To recover, run: rollback.sh'* && ! -e $HOME/work ]] || { echo "FAIL: the exit handler's cleanup and message ($message)"; failures=$((failures + 1)); }
 expect 'a successful exit prints nothing' '' "$( (set +e; recover='rollback.sh'; true; on_exit) 2>&1 )"
 
