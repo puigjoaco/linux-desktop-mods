@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Builds, unit tests and scripts
+    # GitHub-hosted on purpose: this repository is public, so its jobs must never reach a private machine.
+    # The tweaks are made for 26.04; older images have no Plasma 6 development packages.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config libwayland-dev libwayland-bin qt6-base-dev qt6-wayland libqt6sql6-sqlite \
+            liblayershellqtinterface-dev libkf6guiaddons-dev libkf6globalaccel-dev libkf6statusnotifieritem-dev \
+            libkf6xmlgui-dev libkf6config-dev libkf6widgetsaddons-dev libkf6config-bin \
+            fonts-noto-core gawk jq perl python3 shellcheck util-linux
+
+      - name: Build
+        id: build
+        run: |
+          for project in screenshot clipboard-panel mattux; do
+            cmake -S "$project" -B "build/$project" -DCMAKE_BUILD_TYPE=Release
+            cmake --build "build/$project" --parallel "$(nproc)"
+          done
+
+      # The harnesses that open windows are not run here; the README says why.
+      - name: Screenshot and clipboard stack
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: ctest --test-dir build/screenshot --output-on-failure
+
+      - name: Clipboard panel
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: ctest --test-dir build/clipboard-panel --output-on-failure
+
+      - name: Mattux
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: ctest --test-dir build/mattux --output-on-failure
+
+      - name: Caps Lock
+        if: ${{ !cancelled() }}
+        run: python3 caps-lock-immediate/tests/config-test.py
+
+      - name: inotify limits
+        if: ${{ !cancelled() }}
+        run: inotify-limits/tests/install-test.sh
+
+      - name: WhatsApp Companion stop
+        if: ${{ !cancelled() }}
+        run: whatsapp-companion/tests/install-test.sh
+
+      - name: Remaining shell scripts
+        if: ${{ !cancelled() }}
+        run: |
+          shellcheck --severity=warning -x -P SCRIPTDIR clipboard-panel/install.sh caps-lock-immediate/install.sh caps-lock-immediate/rollback.sh \
+            inotify-limits/install.sh inotify-limits/rollback.sh inotify-limits/tests/install-test.sh \
+            whatsapp-companion/install.sh whatsapp-companion/rollback.sh whatsapp-companion/whatsapp-companion-ctl \
+            whatsapp-companion/tests/install-test.sh mattux/tests/check-scripts.sh screenshot/tests/check-scripts.sh
