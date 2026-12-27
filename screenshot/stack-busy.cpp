@@ -140,9 +140,9 @@ void StackBusy::startTracking() {
         const QDBusPendingReply<int> reply = *watch;
         if (!reply.isError() && reply.value() >= 0) {
             if (token == current) {
-                auto run = QDBusMessage::createMethodCall(QStringLiteral("org.kde.KWin"), QStringLiteral("/Scripting/Script%1").arg(reply.value()), QStringLiteral("org.kde.kwin.Script"), QStringLiteral("run"));
-                auto *started = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(run, 1000), this);
-                connect(started, &QDBusPendingCallWatcher::finished, this, [started, file] {
+                // Never run it by number: KWin reuses numbers, so /Scripting/Script<N> may be another program's script.
+                auto *started = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(scripting(QStringLiteral("start")), 1000), this);
+                connect(started, &QDBusPendingCallWatcher::finished, this, [started] {
                     const QDBusPendingReply<> result = *started;
                     if (result.isError()) qWarning() << "stack-busy-pointer-start-failed" << result.error().message();
                     started->deleteLater();

@@ -27,8 +27,8 @@ expiry.start();
     QDBusInterface scripting(QStringLiteral("org.kde.KWin"),QStringLiteral("/Scripting"),QStringLiteral("org.kde.kwin.Scripting"));scripting.setTimeout(1500);
     QDBusReply<int> id=scripting.call(QStringLiteral("loadScript"),f.fileName(),name);if(!id.isValid()||id.value()<0)return false;
     loaded.insert(name);
-    QDBusInterface runner(QStringLiteral("org.kde.KWin"),QStringLiteral("/Scripting/Script")+QString::number(id.value()),QStringLiteral("org.kde.kwin.Script"));runner.setTimeout(1500);
-    const auto reply=runner.call(QStringLiteral("run"));
+    // Never run it by number: KWin reuses numbers, so /Scripting/Script<N> may be another program's script.
+    const auto reply=scripting.call(QStringLiteral("start"));
     if(reply.type()==QDBusMessage::ErrorMessage){unload(name);return false;}
     QTimer::singleShot(2500,this,[this,name]{
         if(pending&&name==openScript){pending=false;emit failed();}

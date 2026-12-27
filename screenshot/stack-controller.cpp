@@ -263,7 +263,8 @@ StackController::StackController(QObject *parent) : QObject(parent), clipboard(t
         connect(watch, &QDBusPendingCallWatcher::finished, this, [this, watch] {
             const QDBusPendingReply<int> reply = *watch;
             if (!reply.isError() && reply.value() >= 0) {
-                QDBusConnection::sessionBus().asyncCall(call(QStringLiteral("org.kde.KWin"), QStringLiteral("/Scripting/Script%1").arg(reply.value()), QStringLiteral("org.kde.kwin.Script"), QStringLiteral("run")), 1000);
+                // Never run it by number: KWin reuses numbers, so /Scripting/Script<N> may be another program's script.
+                QDBusConnection::sessionBus().asyncCall(call(QStringLiteral("org.kde.KWin"), QStringLiteral("/Scripting"), QStringLiteral("org.kde.kwin.Scripting"), QStringLiteral("start")), 1000);
             } else qWarning() << "stack-focus-unavailable; using normal copy/paste keys";
             watch->deleteLater();
         });

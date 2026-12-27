@@ -67,9 +67,10 @@ focus_script = OUT / 'focus.js'
 focus_script.write_text("for (const w of workspace.windowList()) { if (String(w.resourceClass) === 'qro-stack-live-probe') { w.minimized = false; workspace.activeWindow = w; break; } }\n")
 focus_name = 'qro-stack-live-test-focus'
 run('qdbus6', 'org.kde.KWin', '/Scripting', 'org.kde.kwin.Scripting.unloadScript', focus_name)
-script_id = run('qdbus6', 'org.kde.KWin', '/Scripting', 'org.kde.kwin.Scripting.loadScript', str(focus_script), focus_name)
+run('qdbus6', 'org.kde.KWin', '/Scripting', 'org.kde.kwin.Scripting.loadScript', str(focus_script), focus_name)
 try:
-    run('qdbus6', 'org.kde.KWin', '/Scripting/Script' + script_id, 'org.kde.kwin.Script.run')
+    # Not by the number loadScript returns: KWin reuses numbers, so it may be another program's script.
+    run('qdbus6', 'org.kde.KWin', '/Scripting', 'org.kde.kwin.Scripting.start')
     wait(lambda: stack('Focus') == 'qro-stack-live-probe', 'dedicated live editor focus')
 finally:
     run('qdbus6', 'org.kde.KWin', '/Scripting', 'org.kde.kwin.Scripting.unloadScript', focus_name)

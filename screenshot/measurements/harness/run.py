@@ -74,9 +74,11 @@ with contextlib.ExitStack() as cleanup:
         print(f'If this run is interrupted, put DP-4 back with: kscreen-doctor output.DP-4.position.{dp4_home}', flush=True)
         cleanup.callback(lambda: dp4_position() != dp4_home and move_dp4(dp4_home))
     kwin_script('/Scripting', 'org.kde.kwin.Scripting.unloadScript', 'qromap')
-    sid = kwin_script('/Scripting', 'org.kde.kwin.Scripting.loadScript', os.path.join(H, 'mapwatch.js'), 'qromap').stdout.strip()
+    if not kwin_script('/Scripting', 'org.kde.kwin.Scripting.loadScript', os.path.join(H, 'mapwatch.js'), 'qromap').stdout.strip().isdigit():
+        raise RuntimeError('KWin did not load mapwatch.js')
     cleanup.callback(kwin_script, '/Scripting', 'org.kde.kwin.Scripting.unloadScript', 'qromap')
-    subprocess.run(['qdbus6', 'org.kde.KWin', f'/Scripting/Script{sid}', 'org.kde.kwin.Script.run'], check=True, timeout=20)
+    # Not by the number loadScript returns: KWin reuses numbers, so it may be another program's script.
+    subprocess.run(['qdbus6', 'org.kde.KWin', '/Scripting', 'org.kde.kwin.Scripting.start'], check=True, timeout=20)
     pastefile = cleanup.enter_context(open(pastelog, 'w'))
     watch = subprocess.Popen([os.path.expanduser('~/.cache/agent-scratch/desktop-config/probe-build/probe')], stdout=pastefile, env=dict(os.environ, QT_QPA_PLATFORM='wayland'))
     cleanup.callback(lambda: (sleep(500), stop_process(watch)))
