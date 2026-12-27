@@ -5,7 +5,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 find_package(Qt6 REQUIRED COMPONENTS Core Gui DBus Widgets Test)
 find_package(LayerShellQt REQUIRED)
-find_package(KF6GuiAddons REQUIRED)
 find_package(KF6GlobalAccel REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(WaylandClient REQUIRED IMPORTED_TARGET wayland-client)
@@ -21,7 +20,7 @@ add_executable(quick-region-overlay quick-region-overlay.cpp selection-geometry.
     clipboard-stack.h stack-storage.h stack-controller.h stack-controller.cpp stack-busy.h stack-busy.cpp stack-clipboard.h stack-clipboard.cpp stack-holder.h stack-holder.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/ext-data-control-v1-client-protocol.h ${CMAKE_CURRENT_BINARY_DIR}/ext-data-control-v1-protocol.c)
 target_include_directories(quick-region-overlay PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(quick-region-overlay PRIVATE Qt6::Core Qt6::Gui Qt6::DBus Qt6::Widgets LayerShellQt::Interface KF6::GuiAddons KF6::GlobalAccel PkgConfig::WaylandClient)
+target_link_libraries(quick-region-overlay PRIVATE Qt6::Core Qt6::Gui Qt6::DBus Qt6::Widgets LayerShellQt::Interface KF6::GlobalAccel PkgConfig::WaylandClient)
 install(TARGETS quick-region-overlay RUNTIME DESTINATION bin)
 
 enable_testing()
@@ -56,7 +55,7 @@ add_executable(stack-input EXCLUDE_FROM_ALL tests/stack-input.cpp ${CMAKE_CURREN
 add_dependencies(stack-input stack-modifiers)
 target_include_directories(stack-input PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(stack-input PRIVATE PkgConfig::WaylandClient)
-add_executable(stack-probe EXCLUDE_FROM_ALL tests/stack-probe.cpp stack-clipboard.cpp stack-clipboard.h clipboard-stack.h
+add_executable(stack-probe EXCLUDE_FROM_ALL tests/stack-probe.cpp stack-clipboard.cpp stack-clipboard.h clipboard-stack.h clipboard-image.h
     ${CMAKE_CURRENT_BINARY_DIR}/ext-data-control-v1-client-protocol.h ${CMAKE_CURRENT_BINARY_DIR}/ext-data-control-v1-protocol.c)
 target_include_directories(stack-probe PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(stack-probe PRIVATE Qt6::Core Qt6::Gui Qt6::DBus Qt6::Widgets PkgConfig::WaylandClient)

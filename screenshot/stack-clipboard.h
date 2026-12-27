@@ -1,6 +1,7 @@
 // Raw Wayland offers preserve original MIME bytes (KSystemClipboard re-encodes images).
 #pragma once
 #include "clipboard-stack.h"
+#include <QImage>
 #include <QObject>
 #include <QThread>
 #include <atomic>
@@ -12,6 +13,9 @@ public:
     explicit StackClipboard(QObject *parent = nullptr);
     ~StackClipboard() override;
     void offer(const ClipboardStack::Item &item, quint64 serial);
+    // Offers an ordinary capture at once. Each format is encoded on another thread when a client first asks for it,
+    // and every later request gets the same bytes.
+    void offerImage(const QImage &image, quint64 serial);
     void snapshot(quint64 serial, qint64 limit = ClipboardStack::maxBytes);
     // Validate selection state on the transport thread without requesting any payload on a hit.
     void prepareOriginal(quint64 serial);

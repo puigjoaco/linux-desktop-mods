@@ -14,7 +14,6 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QKeyEvent>
-#include <QMimeData>
 #include <QMouseEvent>
 #include <QPixelFormat>
 #include <QPaintEvent>
@@ -28,9 +27,7 @@
 #include <LayerShellQt/window.h>
 #include <KGlobalAccel>
 #include <KGlobalShortcutInfo>
-#include <KSystemClipboard>
 #include "capture-checks.h"
-#include "clipboard-image.h"
 #include "daemon-logic.h"
 #include "selection-geometry.h"
 #include "stack-controller.h"
@@ -110,8 +107,6 @@ public:
         pollTimer.setInterval(1);
         connect(&pollTimer, &QTimer::timeout, this, [this] { pollCapture(); });
         rebuildWindows();
-        // Connecting to the Wayland data-control clipboard takes about a second; do it before the first capture.
-        KSystemClipboard::instance();
     }
     // KGlobalAccel delivers presses to this process as a D-Bus signal, so the shortcut spawns nothing. Like any KDE
     // app, the daemon offers both defaults: KGlobalAccel saves the bindings and keeps whatever the user sets in System
@@ -476,9 +471,6 @@ private:
         for (auto *window : windows) window->showFrozen();
         logLine(QStringLiteral("overlay-shown ms=%1 windows=%2").arg(timer.elapsed()).arg(windows.size()));
     }
-    static void offerImage(const QImage &image) {
-        KSystemClipboard::instance()->setMimeData(ClipboardImage::mimeData(image), QClipboard::Clipboard);
-    }
     void finishSelection() {
         const QRect clipped = selectionGlobal().intersected(virtualRect);
         const QRect imageRect = SelectionGeometry::selectionCrop(pressGlobal, currentGlobal, virtualRect, desktop.size());
@@ -488,7 +480,7 @@ private:
         const bool toStack = appendSelection;
         closeOverlay();
         if (toStack) stack.appendImage(selected);
-        else offerImage(selected);
+        else stack.offerImage(selected);
         const QString event = toStack ? QStringLiteral("stack-capture-queued") : QStringLiteral("clipboard-offer-direct");
         logLine(event + QStringLiteral(" rect=%1,%2 %3x%4 native=%5x%6 release_ms=%7 copy_and_queue_or_offer_ms=%8").arg(clipped.x()).arg(clipped.y()).arg(clipped.width()).arg(clipped.height()).arg(selected.width()).arg(selected.height()).arg(releaseMs).arg(timer.elapsed() - releaseMs));
     }

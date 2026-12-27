@@ -1,6 +1,10 @@
 #include "stack-clipboard.h"
+#include "clipboard-image.h"
 #include "ext-data-control-v1-client-protocol.h"
+#include <QDateTime>
+#include <QPointer>
 #include <QSocketNotifier>
+#include <QThreadPool>
 #include <QTimer>
 #include <QHash>
 #include <QElapsedTimer>
@@ -13,15 +17,26 @@
 #include <csignal>
 #include <cstring>
 #include <poll.h>
+#include <functional>
 #include <limits>
+#include <memory>
+#include <utility>
 
 namespace {
 class Transport;
+// The bytes of one format, shared by all its readers. Used on the transport thread only; an encoder's blocks are queued to it.
+struct Payload {
+    QByteArray bytes;
+    bool complete = true;
+    QList<std::function<void()>> waiting; // Wakes writers that sent everything encoded so far.
+};
 struct Source {
     Transport *owner;
     ext_data_control_source_v1 *source;
     ClipboardStack::Item item;
     quint64 serial;
+    QImage image; // An ordinary capture, whose image formats are encoded on request instead of being in item.
+    QHash<QString, std::shared_ptr<Payload>> encoded;
 };
 class Transport final : public QObject {
 public:
@@ -39,7 +54,11 @@ public:
     std::optional<ClipboardStack::Item> cached;
     bool initialized = false;
     bool observing = false;
-    explicit Transport(StackClipboard *api) : api(api) {}
+    QThreadPool encoders{this};
+    explicit Transport(StackClipboard *api) : api(api) {
+        encoders.setMaxThreadCount(4); // A client that asks for every format at once must not take every core.
+        encoders.setExpiryTimeout(1000);
+    }
     bool sync() {
         bool done = false;
         auto *callback = wl_display_sync(display);
@@ -67,14 +86,28 @@ public:
         return ok && done;
     }
     ~Transport() override {
+        encoders.clear();
+        encoders.waitForDone(); // Its jobs queue blocks to this object.
         qDeleteAll(findChildren<QSocketNotifier *>());
+        disconnectDisplay();
+    }
+    // Pending writes and reads keep their own pipes and timeouts; everything else belongs to the connection.
+    void disconnectDisplay() {
+        qDeleteAll(findChildren<QSocketNotifier *>(Qt::FindDirectChildrenOnly));
         for (auto *offer : offers.keys()) ext_data_control_offer_v1_destroy(offer);
+        offers.clear();
+        selection = nullptr;
         for (auto *source : std::as_const(sources)) { ext_data_control_source_v1_destroy(source->source); delete source; }
+        sources.clear();
+        current = nullptr;
         if (device) ext_data_control_device_v1_destroy(device);
         if (manager) ext_data_control_manager_v1_destroy(manager);
         if (seat) wl_seat_destroy(seat);
         if (registry) wl_registry_destroy(registry);
         if (display) wl_display_disconnect(display);
+        device = nullptr; manager = nullptr; seat = nullptr; registry = nullptr; display = nullptr;
+        ++generation;
+        observing = initialized = false;
     }
     void init() {
         initialized = true;
@@ -146,7 +179,8 @@ public:
     }
     std::optional<ClipboardStack::Item> ownedItem() {
         if (!device || !sync()) return std::nullopt; // Never trust ownership after a failed round-trip.
-        if (current) return current->item;
+        // Klipper has an ordinary capture in its history and offers it again once this process stops.
+        if (current && current->image.isNull()) return current->item;
         return std::nullopt;
     }
     void prepareOriginal(quint64 serial) {
@@ -157,7 +191,7 @@ public:
             emit api->originalReady(serial, {}, QStringLiteral("Clipboard unavailable"), QStringLiteral("snapshot"), timer.elapsed());
             return;
         }
-        if (current) {
+        if (current && current->image.isNull()) {
             emit api->originalReady(serial, current->item, {}, QStringLiteral("owned"), timer.elapsed());
         } else if (cached && cachedGeneration == generation) {
             emit api->originalReady(serial, *cached, {}, QStringLiteral("cached"), timer.elapsed());
@@ -256,39 +290,74 @@ public:
             finish(QStringLiteral("Clipboard read timed out"));
         });
     }
+    std::shared_ptr<Payload> payloadFor(Source *source, const QString &format) {
+        const QString type = format == ClipboardImage::qtImage ? ClipboardImage::png : format; // Qt accepts any encoding for its own type.
+        if (source->image.isNull() || !type.startsWith(QLatin1String("image/")))
+            return std::make_shared<Payload>(Payload{source->item.value(format), true, {}});
+        auto &payload = source->encoded[type];
+        if (payload) return payload;
+        payload = std::make_shared<Payload>(Payload{{}, false, {}});
+        encoders.start([this, image = source->image, type, payload = payload] {
+            QElapsedTimer timer;
+            timer.start();
+            qint64 size = 0;
+            const bool ok = ClipboardImage::encode(image, type, [&](const QByteArray &block, bool complete) {
+                size += block.size();
+                QMetaObject::invokeMethod(this, [payload, block, complete] {
+                    payload->bytes += block;
+                    payload->complete = complete;
+                    for (const auto &wake : std::exchange(payload->waiting, {})) wake();
+                }, Qt::QueuedConnection);
+            });
+            qInfo().noquote() << QDateTime::currentMSecsSinceEpoch() << (ok ? "capture-encoded" : "capture-encode-failed") << type
+                              << QStringLiteral("%1x%2 ms=%3 bytes=%4").arg(image.width()).arg(image.height()).arg(timer.elapsed()).arg(size);
+        });
+        return payload;
+    }
     void write(Source *source, const QString &format, int fd) {
-        const QByteArray bytes = source->item.value(format);
         const quint64 serial = source->serial;
         fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
         struct Pending final : QObject {
             int fd;
-            QByteArray bytes;
+            std::shared_ptr<Payload> payload;
             qsizetype sent = 0;
-            Pending(int fd, QByteArray bytes, QObject *parent) : QObject(parent), fd(fd), bytes(std::move(bytes)) {}
+            Pending(int fd, std::shared_ptr<Payload> payload, QObject *parent) : QObject(parent), fd(fd), payload(std::move(payload)) {}
             ~Pending() override { close(fd); }
         };
-        auto *pending = new Pending(fd, bytes, this);
+        auto *pending = new Pending(fd, payloadFor(source, format), this);
         auto *writable = new QSocketNotifier(fd, QSocketNotifier::Write, pending);
         auto *timeout = new QTimer(pending);
         timeout->setSingleShot(true);
         connect(timeout, &QTimer::timeout, pending, &QObject::deleteLater);
         timeout->start(10000);
         connect(writable, &QSocketNotifier::activated, pending, [this, pending, writable, timeout, serial, format] {
-            while (pending->sent < pending->bytes.size()) {
-                const auto n = ::write(pending->fd, pending->bytes.constData() + pending->sent, pending->bytes.size() - pending->sent);
+            const QByteArray &bytes = pending->payload->bytes;
+            while (pending->sent < bytes.size()) {
+                const auto n = ::write(pending->fd, bytes.constData() + pending->sent, bytes.size() - pending->sent);
                 if (n > 0) { pending->sent += n; timeout->start(10000); }
                 else if (n < 0 && errno == EINTR) continue;
                 else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
                 else { writable->setEnabled(false); pending->deleteLater(); return; }
             }
             writable->setEnabled(false);
+            if (!pending->payload->complete) {
+                timeout->stop(); // The reader keeps up; the encoder is the one still working.
+                pending->payload->waiting << [guard = QPointer<QObject>(pending), writable, timeout] {
+                    if (guard) { timeout->start(10000); writable->setEnabled(true); }
+                };
+                return;
+            }
             // KDE metadata such as x-kde-cutselection is not the pasted payload.
             if (!format.startsWith(QLatin1String("x-kde-")) && !format.startsWith(QLatin1String("application/x-kde-")))
                 emit api->consumed(serial, format);
             pending->deleteLater();
         });
     }
-    void offer(const ClipboardStack::Item &item, quint64 serial) {
+    // image makes the offer an ordinary capture; item then holds only its marker.
+    void offer(const ClipboardStack::Item &item, quint64 serial, const QImage &image = {}) {
+        // Connect again after a failed start or a lost connection (KWin busy at login, or dropping this connection); otherwise
+        // every later capture would be lost until the daemon restarts.
+        if (initialized && !device) disconnectDisplay();
         if (!initialized) init();
         if (!device) { emit api->offered(serial, false); return; }
         if (item.isEmpty()) {
@@ -297,7 +366,7 @@ public:
             emit api->offered(serial, sync());
             return;
         }
-        auto *source = new Source{this, ext_data_control_manager_v1_create_data_source(manager), item, serial};
+        auto *source = new Source{this, ext_data_control_manager_v1_create_data_source(manager), item, serial, image, {}};
         sources << source;
         current = source;
         static const ext_data_control_source_v1_listener listener{
@@ -315,7 +384,7 @@ public:
             }
         };
         ext_data_control_source_v1_add_listener(source->source, &listener, source);
-        for (auto it = item.begin(); it != item.end(); ++it) ext_data_control_source_v1_offer(source->source, it.key().toUtf8().constData());
+        for (const QString &format : image.isNull() ? item.keys() : ClipboardImage::offeredFormats()) ext_data_control_source_v1_offer(source->source, format.toUtf8().constData());
         ext_data_control_device_v1_set_selection(device, source->source);
         // Confirm the offer reached KWin before sending the paste key on another connection.
         const bool ok = sync();
@@ -338,6 +407,9 @@ StackClipboard::StackClipboard(QObject *parent) : QObject(parent) {
 StackClipboard::~StackClipboard() { thread.quit(); thread.wait(); }
 void StackClipboard::offer(const ClipboardStack::Item &item, quint64 serial) {
     QMetaObject::invokeMethod(worker, [this, item, serial] { static_cast<Transport *>(worker)->offer(item, serial); }, Qt::QueuedConnection);
+}
+void StackClipboard::offerImage(const QImage &image, quint64 serial) {
+    QMetaObject::invokeMethod(worker, [this, image, serial] { static_cast<Transport *>(worker)->offer({{ClipboardImage::historyMarker, {}}}, serial, image); }, Qt::QueuedConnection);
 }
 void StackClipboard::snapshot(quint64 serial, qint64 limit) {
     QMetaObject::invokeMethod(worker, [this, serial, limit] { static_cast<Transport *>(worker)->snapshot(serial, limit); }, Qt::QueuedConnection);

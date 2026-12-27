@@ -16,7 +16,7 @@ trap on_exit EXIT
 
 # Check dependencies before creating state or changing the desktop. The same complete command is printed for a
 # missing tool, header/CMake package or compiler; configure diagnostics remain visible.
-apt_line='sudo apt install git build-essential cmake pkg-config libwayland-dev libwayland-bin qt6-base-dev qt6-wayland libkf6guiaddons-dev liblayershellqtinterface-dev libkf6globalaccel-dev libkf6config-bin qdbus-qt6 libkf6service-bin kde-spectacle ydotool jq coreutils gawk sed grep perl util-linux systemd dbus-user-session'
+apt_line='sudo apt install git build-essential cmake pkg-config libwayland-dev libwayland-bin qt6-base-dev qt6-wayland liblayershellqtinterface-dev libkf6globalaccel-dev libkf6config-bin qdbus-qt6 libkf6service-bin kde-spectacle ydotool jq coreutils gawk sed grep perl util-linux systemd dbus-user-session'
 missing_dependency() { printf '%s\n%s\n' "$1" "$apt_line" >&2; exit 1; }
 for tool in dpkg-query cmake c++ make qdbus6 busctl jq kreadconfig6 kwriteconfig6 kbuildsycoca6 spectacle systemctl systemd-run cmp perl flock \
     sha256sum awk sed install stat paste date cat mkdir mktemp cp mv rm dirname sleep grep ydotool wayland-scanner pkg-config; do
@@ -27,7 +27,7 @@ systemctl --user --quiet is-active ydotool.service || missing_dependency 'The yd
 input_readable=0
 for input_device in /dev/input/event*; do [[ ! -e $input_device || ! -r $input_device ]] || input_readable=1; done
 [[ $input_readable == 1 ]] || missing_dependency 'No readable /dev/input/event* devices; clipboard shortcuts cannot check held modifiers.'
-for package in qt6-base-dev qt6-wayland libkf6guiaddons-dev liblayershellqtinterface-dev libkf6globalaccel-dev; do
+for package in qt6-base-dev qt6-wayland liblayershellqtinterface-dev libkf6globalaccel-dev; do
     [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null) == installed ]] ||
         missing_dependency "Missing dependency: $package. Install dependencies with:"
 done
