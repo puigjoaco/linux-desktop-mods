@@ -210,9 +210,19 @@ workspace.windowActivated.connect(function(w) {
 });
 var timer = new QTimer(); timer.interval = 17; timer.timeout.connect(report); timer.start(); report();
 """)
-    script_id = dbus('org.kde.KWin', '/Scripting', 'org.kde.kwin.Scripting.loadScript', script, 'qro-test-windows')
-    dbus('org.kde.KWin', '/Scripting/Script' + script_id, 'org.kde.kwin.Script.run')
+    # KWin 6.6 numbers a new script with the count of loaded ones, so removing older scripts makes it hand out numbers in
+    # use. Leave the observer on the daemon's focus-tracker number and a filler on its pointer-tracker number, as when
+    # other programs come and go: the daemon must not start its scripts by number.
+    filler = OUT / 'filler.js'
+    filler.write_text('var filler = true;\n') # KWin drops empty scripts.
+    def scripting(method, *args): return dbus('org.kde.KWin', '/Scripting', 'org.kde.kwin.Scripting.' + method, *args)
+    first = int(scripting('loadScript', filler, 'qro-test-gone-1'))
+    scripting('loadScript', filler, 'qro-test-gone-2')
+    assert int(scripting('loadScript', script, 'qro-test-windows')) == first + 2
+    scripting('loadScript', filler, 'qro-test-filler')
+    scripting('start')
     wait(lambda: probe('Windows'), 'window observer')
+    for name in ('qro-test-gone-1', 'qro-test-gone-2'): assert scripting('unloadScript', name) == 'true'
 
 def wheels():
     # KWin exposes the daemon's app_id for layer surfaces, rather than the layer-shell scope/title.
@@ -342,8 +352,6 @@ with contextlib.ExitStack() as cleanup:
             (OUT / 'window-events.json').write_text(probe('WindowEvents'))
             (OUT / 'activations.json').write_text(probe('Activations'))
     cleanup.callback(save_window_evidence)
-    # KWin 6.6 uses scripts.size() for D-Bus script IDs. Keep this persistent observer below the
-    # daemon scripts, so removing/reloading its focus tracker cannot collide with our observer's ID.
     if not TERMINAL_ONLY: observe_windows()
     if os.environ.get('QRO_TRACE_POINTER') == '1':
         start('pointer-dbus', ['dbus-monitor', "member='CursorPosition'", "member='ActiveWindow'"])
