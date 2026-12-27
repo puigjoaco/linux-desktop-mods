@@ -32,6 +32,14 @@ int fdatasync(int fd) {
     return real_fdatasync(fd);
 }
 
+int deflate(void *stream, int flush) {
+    // While the gate exists, every row of a PNG takes 4 ms more, as on a slow or busy machine.
+    const char *gate = getenv("QRO_STACK_SLOW_GATE");
+    if (gate && access(gate, F_OK) == 0) usleep(4000);
+    int (*real_deflate)(void *, int) = dlsym(RTLD_NEXT, "deflate");
+    return real_deflate(stream, flush);
+}
+
 int ioctl(int fd, unsigned long request, ...) {
     va_list arguments;
     va_start(arguments, request);

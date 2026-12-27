@@ -11,6 +11,8 @@
 #include <QBuffer>
 #include <QImage>
 #include <QMimeData>
+#include <QPainter>
+#include <QRandomGenerator>
 #include <QTimer>
 #include <QCryptographicHash>
 #include <QSaveFile>
@@ -49,6 +51,7 @@ public:
     bool eagerRead = false;
     int pasteDelay = 0;
     int clicks = 0, scrolls = 0;
+    QImage noise;
     QJsonArray windows, activations;
     QString windowState;
     explicit Probe() {
@@ -94,11 +97,24 @@ public:
     }
     void mousePressEvent(QMouseEvent *event) override { ++clicks; QPlainTextEdit::mousePressEvent(event); }
     void wheelEvent(QWheelEvent *event) override { ++scrolls; QPlainTextEdit::wheelEvent(event); }
+    void paintEvent(QPaintEvent *event) override {
+        QPlainTextEdit::paintEvent(event);
+        if (!noise.isNull()) QPainter(viewport()).drawImage(0, 0, noise);
+    }
 public slots:
     bool Active() const { return isActiveWindow() && QApplication::focusWidget() && (QApplication::focusWidget() == this || isAncestorOf(QApplication::focusWidget())); }
     int Clicks() const { return clicks; }
     int Scrolls() const { return scrolls; }
     void Background(const QString &color) { setStyleSheet(QStringLiteral("QPlainTextEdit { background: %1; }").arg(color)); }
+    // Pixels that no encoder can shrink, like a photograph.
+    void Noise(bool show) {
+        noise = show ? QImage(size(), QImage::Format_RGB32) : QImage();
+        for (int y = 0; y < noise.height(); ++y)
+            for (int x = 0; x < noise.width(); ++x) noise.setPixel(x, y, QRandomGenerator::global()->generate() | 0xff000000);
+        viewport()->update();
+    }
+    // One format as an ordinary application reads it, outside the data-control protocol.
+    QString ApplicationFormat(const QString &format) const { return QString::fromLatin1(QApplication::clipboard()->mimeData()->data(format).toBase64()); }
     void ObserveWindows(const QString &state) {
         windowState = state;
         windows << QJsonObject{{QStringLiteral("time"), QDateTime::currentMSecsSinceEpoch()}, {QStringLiteral("state"), QJsonDocument::fromJson(state.toUtf8()).array()}};

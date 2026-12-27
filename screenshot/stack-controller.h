@@ -19,6 +19,8 @@ public:
     void paste();
     void clear();
     void appendImage(const QImage &image);
+    // Ordinary captures have their own serials, so they never invalidate a stack operation's callbacks.
+    void offerImage(const QImage &image) { clipboard.offerImage(image, imageSerial | ++imageCount); }
     bool canAdd();
     void shutdown();
     static void osd(const QString &text);
@@ -53,6 +55,8 @@ private:
     QString directory, loadError, activeId, activeClass, targetId;
     bool targetTerminal = false, targetLeft = false, copyChanged = false, keyRunning = false, readSeen = false, pasteIntercepted = false;
     quint64 serial = 0;
+    static constexpr quint64 imageSerial = quint64(1) << 63;
+    quint64 imageCount = 0;
     qsizetype pasteIndex = 0;
     QTimer deadline, grace, modifiers, pasteRetry;
     QElapsedTimer modifierTime, pasteKeyTime;

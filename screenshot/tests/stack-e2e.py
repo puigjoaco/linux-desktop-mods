@@ -6,6 +6,7 @@ The outer process starts a private D-Bus session; all XDG state, offers and inpu
 """
 import base64
 import contextlib
+import io
 import json
 import os
 import pathlib
@@ -323,6 +324,7 @@ with contextlib.ExitStack() as cleanup:
             environment['LD_PRELOAD'] = str(BUILD / 'libstack-modifiers.so')
             environment['QRO_STACK_SAVE_GATE'] = str(OUT / 'save-gate')
             environment['QRO_STACK_HELD_GATE'] = str(OUT / 'held-gate')
+            environment['QRO_STACK_SLOW_GATE'] = str(OUT / 'slow-gate')
             environment['QRO_STACK_INPUT_FIFO'] = str(runtime / 'held-input')
         process = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, env=environment)
         cleanup.callback(stop, process)
@@ -461,9 +463,68 @@ with contextlib.ExitStack() as cleanup:
             stop(held); os.close(held_fd); fifo.unlink()
         passed('Ctrl+Alt stay held across two pastes; direct keyboard path restores Alt for the next shortcut')
         shortcut('x'); wait(lambda: stack('State') == '0:0', 'regression fixture clear')
-    shortcut_regressions()
+    def ordinary_capture(corner=(60, 60)):
+        offset = len(daemon_text())
+        input_keys('99:1', '99:0')
+        wait(lambda: any(w['resourceClass'] == 'quick-region-overlay' and w['width'] == 1024 for w in json.loads(probe('Windows'))), 'Print capture overlay')
+        run(str(BUILD / 'stack-input'), 'drag', str(corner[0]), str(corner[1]), '660', '620')
+        wait(lambda: 'clipboard-offer-direct' in daemon_text()[offset:], 'ordinary capture offered')
+        return offset
+    def capture_checks():
+        encodes = lambda offset: daemon_text()[offset:].count('capture-encoded image/png ')
+        focus = stack('FocusId')
+        probe('Noise', 'true')
+        gate = OUT / 'slow-gate'
+        gate.touch()
+        try:
+            # Klipper reads with a one-second limit on silence, and used to drop captures that took longer to encode.
+            before = history()
+            offset = ordinary_capture()
+            newest = lambda: (history().splitlines() or [''])[0]
+            wait(lambda: history() != before and newest().startswith('▨ 601x561'), 'Klipper keeps a capture that takes seconds to encode', timeout=15)
+            slow = int(re.search(r'capture-encoded image/png \S+ ms=(\d+)', daemon_text()[offset:])[1])
+            assert slow > 1500, slow
+            assert encodes(offset) == 1, daemon_text()[offset:]
+            passed('Klipper keeps a capture whose encoding outlasts its read limit', encode_ms=slow)
+            # The restore snapshot reads the daemon's own offer while it is still being encoded.
+            wait(lambda: stack('FocusId') == focus, 'focus returns after capture')
+            copy('pasted during the encode', 1)
+            offset = ordinary_capture()
+            wait(lambda: stack('FocusId') == focus, 'focus returns after second capture')
+            assert encodes(offset) == 0, 'fixture must still be encoding'
+            timing = measured_paste(1, 'snapshot')
+            events = json.loads(probe('Events'))
+            assert len(events) == 1 and base64.b64decode(events[0]['text/plain']) == b'pasted during the encode', events
+            assert encodes(offset) == 1, daemon_text()[offset:]
+            restored = clipboard()
+            assert set(restored) == {'image/png', 'x-kde-force-image-copy'}, restored.keys()
+            with Image.open(io.BytesIO(restored['image/png'])) as image: assert image.size == (601, 561), image.size
+            passed('stack paste waits for a capture still being encoded and restores it', **timing)
+        finally:
+            gate.unlink(missing_ok=True)
+        wait(lambda: not wheels(), 'busy wheel unmapped before the next capture')
+        # Inside the test window: the nested session has no wallpaper, so the bare desktop and the window's rounded
+        # corner are transparent, unlike a real desktop.
+        offset = ordinary_capture((120, 80))
+        wait(lambda: stack('FocusId') == focus, 'focus returns after third capture')
+        first, again = clipboard(), clipboard()
+        assert first == again and set(first) == {'image/png', 'x-kde-force-image-copy'}, first.keys()
+        assert base64.b64decode(probe('ApplicationFormat', 'image/png')) == first['image/png']
+        assert encodes(offset) == 1, daemon_text()[offset:]
+        (OUT / 'ordinary.png').write_bytes(first['image/png'])
+        (OUT / 'ordinary.bmp').write_bytes(base64.b64decode(probe('ApplicationFormat', 'image/bmp')))
+        with Image.open(OUT / 'ordinary.png') as png, Image.open(OUT / 'ordinary.bmp') as bmp:
+            assert png.mode == 'RGB' and png.tobytes() == bmp.convert('RGB').tobytes(), (png.mode, png.size, bmp.mode, bmp.size)
+        passed('every reader gets the same PNG from one encode; other image formats on request')
+        probe('Noise', 'false')
+        shortcut('x'); wait(lambda: stack('State') == '0:0', 'capture fixture clear')
+    if os.environ.get('QRO_CAPTURE_ONLY') != '1': shortcut_regressions()
     if os.environ.get('QRO_SHORTCUT_ONLY') == '1':
         print('PASS shortcut regressions; logs and results:', OUT, flush=True)
+        sys.exit(0)
+    if not TERMINAL_ONLY: capture_checks()
+    if os.environ.get('QRO_CAPTURE_ONLY') == '1':
+        print('PASS ordinary captures; logs and results:', OUT, flush=True)
         sys.exit(0)
     if not TERMINAL_ONLY:
         # Actual installed Plasma plugin, private bus/config: file edits alone are not a reload.

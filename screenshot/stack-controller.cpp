@@ -1,8 +1,8 @@
 #include "stack-controller.h"
+#include "clipboard-image.h"
 #include "stack-holder.h"
 #include "stack-storage.h"
 #include "daemon-logic.h"
-#include <QBuffer>
 #include <QDateTime>
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -200,6 +200,7 @@ StackController::StackController(QObject *parent) : QObject(parent), clipboard(t
         nextPaste();
     });
     connect(&clipboard, &StackClipboard::offered, this, [this](quint64 id, bool ok) {
+        if (id & imageSerial) { if (!ok) osd(QStringLiteral("Clipboard offer failed")); return; }
         if (id != serial) return;
         if (operation == Operation::PreparingImage) {
             const auto item = std::move(pendingImage);
@@ -399,11 +400,9 @@ void StackController::appendImage(const QImage &image) {
     // Encode and save in one job, so shutdown's waitForDone() also drains the save of an accepted screenshot.
     storage.start([this, image, path, count, mode] {
         QByteArray png;
-        QBuffer buffer(&png);
-        buffer.open(QIODevice::WriteOnly);
         QString error;
-        if (!image.save(&buffer, "PNG")) error = QStringLiteral("Cannot encode image");
-        const Item encoded{{QStringLiteral("image/png"), png}};
+        if (!ClipboardImage::encode(image, ClipboardImage::png, [&png](const QByteArray &block, bool) { png += block; })) error = QStringLiteral("Cannot encode image");
+        const Item encoded{{ClipboardImage::png, png}};
         if (error.isEmpty() && size(encoded) > maxBytes) error = QStringLiteral("Item exceeds 64 MB");
         if (error.isEmpty()) error = persistItem(path, count, mode, encoded);
         QMetaObject::invokeMethod(this, [this, encoded, mode, error] {
